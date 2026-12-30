@@ -59,11 +59,11 @@
       <details class="section" open>
         <summary>Download</summary>
         <div class="section-body download">
-          <p class="download-hint">Current tree as a GLB file.</p>
-          <button type="button" :disabled="exporting" @click="downloadTree(true)">
+          <p class="download-hint">Current tree as an OBJ file (mesh only).</p>
+          <button type="button" @click="downloadTree(true)">
             With leaves
           </button>
-          <button type="button" :disabled="exporting" @click="downloadTree(false)">
+          <button type="button" @click="downloadTree(false)">
             Without leaves
           </button>
         </div>
@@ -142,7 +142,7 @@
         </p>
 
         <h3>Download</h3>
-        <p>You can download your tree, with or without its leaves, as a GLB file.</p>
+        <p>You can download your tree, with or without its leaves, as an OBJ file (mesh only).</p>
       </section>
     </div>
   </div>
@@ -156,7 +156,6 @@ const SCRIPTS = [
   'tp3/js/three.js',
   'tp3/js/OrbitControls.js',
   'tp3/js/BufferGeometryUtils.js',
-  'tp3/js/GLTFExporter.js', // from three r122 (examples/js), for the GLB download
   'tp3/TP3_Data.js',
   'tp3/TP3_Geometry.js',
   'tp3/TP3_Render.js',
@@ -592,51 +591,47 @@ function regenerate() {
   generateTree()
 }
 
-// Exports the current tree (in its current wind pose) as a binary glTF (.glb) and downloads it.
+// Exports the current tree (in its current wind pose) as a Wavefront OBJ and downloads it.
+// Mesh only: positions and faces, one object per part, no colors or materials.
 // With leaves: trunk + leaves, plus the apples if they are shown. Without leaves: trunk only.
-const exporting = ref(false)
-
 function downloadTree(withLeaves) {
-  if (!scene || !trunkMesh || exporting.value) return
-  const THREE = window.THREE
-  const meshes = [trunkMesh]
+  if (!scene || !trunkMesh) return
+  const parts = [['Trunk', trunkMesh]]
   if (withLeaves) {
-    meshes.push(leavesMesh)
-    if (params.showApples) meshes.push(applesMesh)
+    parts.push(['Leaves', leavesMesh])
+    if (params.showApples) parts.push(['Apples', applesMesh])
   }
 
-  // Export standalone copies: frozen geometry, plain (non-wireframe) materials.
-  const group = new THREE.Group()
-  group.name = 'HermiteTree'
-  const names = new Map([[trunkMesh, 'Trunk'], [leavesMesh, 'Leaves'], [applesMesh, 'Apples']])
-  for (const mesh of meshes) {
-    if (!mesh || mesh.geometry.attributes.position.count === 0) continue
-    const material = mesh.material.clone()
-    material.wireframe = false
-    const copy = new THREE.Mesh(mesh.geometry.clone(), material)
-    copy.name = names.get(mesh)
-    copy.applyMatrix4(mesh.matrixWorld)
-    group.add(copy)
-  }
+  const url = URL.createObjectURL(new Blob([meshesToObj(parts)], { type: 'model/obj' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = withLeaves ? 'hermite-tree.obj' : 'hermite-tree-no-leaves.obj'
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
-  exporting.value = true
-  new THREE.GLTFExporter().parse(
-    group,
-    (glb) => {
-      const url = URL.createObjectURL(new Blob([glb], { type: 'model/gltf-binary' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = withLeaves ? 'hermite-tree.glb' : 'hermite-tree-no-leaves.glb'
-      link.click()
-      URL.revokeObjectURL(url)
-      for (const copy of group.children) {
-        copy.geometry.dispose()
-        copy.material.dispose()
-      }
-      exporting.value = false
-    },
-    { binary: true },
-  )
+// OBJ text for a list of [name, mesh] pairs; empty meshes are skipped.
+function meshesToObj(parts) {
+  const lines = ['# Hermite Tree']
+  const v = new window.THREE.Vector3()
+  let offset = 1 // OBJ indices start at 1 and run across all the objects of the file.
+  for (const [name, mesh] of parts) {
+    const position = mesh?.geometry.attributes.position
+    if (!position?.count) continue
+    lines.push(`o ${name}`)
+    for (let i = 0; i < position.count; i++) {
+      v.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld)
+      lines.push(`v ${v.x.toFixed(6)} ${v.y.toFixed(6)} ${v.z.toFixed(6)}`)
+    }
+    const index = mesh.geometry.index
+    const corner = (i) => (index ? index.getX(i) : i) + offset
+    const cornerCount = index ? index.count : position.count
+    for (let i = 0; i < cornerCount; i += 3) {
+      lines.push(`f ${corner(i)} ${corner(i + 1)} ${corner(i + 2)}`)
+    }
+    offset += position.count
+  }
+  return lines.join('\n') + '\n'
 }
 
 function onKeyDown(event) {
@@ -885,13 +880,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.download button:hover:not(:disabled) {
+.download button:hover {
   background: rgba(139, 195, 74, 0.15);
-}
-
-.download button:disabled {
-  opacity: 0.5;
-  cursor: wait;
 }
 
 .subheading {
